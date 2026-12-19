@@ -1,0 +1,6 @@
+{
+  "name": "Darul Ulum BD — Madrasa Management System",
+  "description": "Multi-branch Madrasa Management System (MMS) for Bangladesh supporting Alia and Qawmi/Befaq curricula, Hifz tracking, Zakat/Lillah fund accounting, Darul Ifta fatwas, Hijri calendar offset, and immutable audit logs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

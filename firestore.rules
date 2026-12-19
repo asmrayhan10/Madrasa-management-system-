@@ -1,0 +1,959 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core helper primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOptStr(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptNum(data, field) {
+      return !(field in data) || data[field] == null || data[field] is number;
+    }
+
+    function isSuperAdminEmail() {
+      return isVerified() && request.auth.token.email == 'asmrayhan10@gmail.com';
+    }
+
+    function userProfileExists() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userRole() {
+      return userProfileExists() ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role_id : '';
+    }
+
+    function userBranch() {
+      return userProfileExists() ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.branch_id : '';
+    }
+
+    function isSuperAdmin() {
+      return isSuperAdminEmail() || (isVerified() && userRole() == 'super_admin');
+    }
+
+    function isFinanceStaff() {
+      return isSuperAdmin() || (isVerified() && userRole() == 'nazim_accountant');
+    }
+
+    function isStaff() {
+      return isSuperAdmin() || (isVerified() && (userRole() == 'nazim_accountant' || userRole() == 'ustaz_teacher'));
+    }
+
+    function hasBranchAccess(branchId) {
+      return isSuperAdmin() || (isVerified() && userBranch() == branchId);
+    }
+
+    // Entity validation blueprints
+    function isValidBranch(data) {
+      return data.keys().hasAll(['id', 'code', 'name_bn', 'name_en', 'city', 'is_main', 'is_deleted', 'created_at']) &&
+        data.keys().hasOnly(['id', 'code', 'name_bn', 'name_en', 'city', 'address_bn', 'address_en', 'phone', 'is_main', 'is_deleted', 'deleted_at', 'created_at', 'updated_at']) &&
+        isValidId(data.id) &&
+        data.code is string && data.code.size() >= 1 && data.code.size() <= 32 &&
+        data.name_bn is string && data.name_bn.size() >= 1 && data.name_bn.size() <= 200 &&
+        data.name_en is string && data.name_en.size() >= 1 && data.name_en.size() <= 200 &&
+        data.city is string && data.city.size() >= 1 && data.city.size() <= 100 &&
+        isOptStr(data, 'address_bn', 400) &&
+        isOptStr(data, 'address_en', 400) &&
+        isOptStr(data, 'phone', 32) &&
+        data.is_main is bool &&
+        data.is_deleted is bool &&
+        isOptStr(data, 'deleted_at', 40) &&
+        data.created_at is string && data.created_at.size() <= 40 &&
+        isOptStr(data, 'updated_at', 40);
+    }
+
+    function isValidRole(data) {
+      return data.keys().hasAll(['id', 'name_bn', 'name_en', 'level', 'permissions_summary', 'is_deleted', 'created_at']) &&
+        data.keys().hasOnly(['id', 'name_bn', 'name_en', 'description_bn', 'description_en', 'level', 'permissions_summary', 'is_deleted', 'created_at']) &&
+        data.id in ['super_admin', 'nazim_accountant', 'ustaz_teacher', 'guardian', 'student'] &&
+        data.name_bn is string && data.name_bn.size() <= 120 &&
+        data.name_en is string && data.name_en.size() <= 120 &&
+        isOptStr(data, 'description_bn', 400) &&
+        isOptStr(data, 'description_en', 400) &&
+        data.level is number &&
+        data.permissions_summary is list && data.permissions_summary.size() <= 20 &&
+        (data.permissions_summary.size() == 0 || data.permissions_summary[0] is string) &&
+        data.is_deleted is bool &&
+        data.created_at is string && data.created_at.size() <= 40;
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'role_id', 'name_bn', 'name_en', 'email', 'is_demo_account', 'is_active', 'is_deleted', 'created_at']) &&
+        data.keys().hasOnly(['id', 'branch_id', 'role_id', 'name_bn', 'name_en', 'email', 'phone', 'is_demo_account', 'is_active', 'is_deleted', 'deleted_at', 'created_at', 'updated_at']) &&
+        isValidId(data.id) &&
+        isValidId(data.branch_id) &&
+        data.role_id in ['super_admin', 'nazim_accountant', 'ustaz_teacher', 'guardian', 'student'] &&
+        data.name_bn is string && data.name_bn.size() <= 160 &&
+        data.name_en is string && data.name_en.size() <= 160 &&
+        data.email is string && data.email.size() <= 200 &&
+        isOptStr(data, 'phone', 32) &&
+        data.is_demo_account is bool &&
+        data.is_active is bool &&
+        data.is_deleted is bool &&
+        isOptStr(data, 'deleted_at', 40) &&
+        data.created_at is string && data.created_at.size() <= 40 &&
+        isOptStr(data, 'updated_at', 40);
+    }
+
+    function isValidDepartment(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'code', 'name_bn', 'name_en', 'curriculum', 'is_deleted', 'created_at']) &&
+        data.keys().hasOnly(['id', 'branch_id', 'code', 'name_bn', 'name_en', 'curriculum', 'head_name_bn', 'is_deleted', 'deleted_at', 'created_at']) &&
+        isValidId(data.id) &&
+        isValidId(data.branch_id) &&
+        data.code is string && data.code.size() <= 32 &&
+        data.name_bn is string && data.name_bn.size() <= 160 &&
+        data.name_en is string && data.name_en.size() <= 160 &&
+        data.curriculum in ['qawmi', 'alia', 'both'] &&
+        isOptStr(data, 'head_name_bn', 160) &&
+        data.is_deleted is bool &&
+        isOptStr(data, 'deleted_at', 40) &&
+        data.created_at is string && data.created_at.size() <= 40;
+    }
+
+    function isValidClassMarhala(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'department_id', 'system_type', 'name_bn', 'name_en', 'level_order', 'grading_scheme', 'is_deleted', 'created_at']) &&
+        data.keys().hasOnly(['id', 'branch_id', 'department_id', 'system_type', 'name_bn', 'name_en', 'level_order', 'grading_scheme', 'is_deleted', 'deleted_at', 'created_at']) &&
+        isValidId(data.id) &&
+        isValidId(data.branch_id) &&
+        isValidId(data.department_id) &&
+        data.system_type in ['alia', 'qawmi_befaq'] &&
+        data.name_bn is string && data.name_bn.size() <= 160 &&
+        data.name_en is string && data.name_en.size() <= 160 &&
+        data.level_order is number &&
+        data.grading_scheme in ['gpa_5', 'qawmi_division'] &&
+        data.is_deleted is bool &&
+        isOptStr(data, 'deleted_at', 40) &&
+        data.created_at is string && data.created_at.size() <= 40;
+    }
+
+    function isValidGuardian(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'name_bn', 'name_en', 'relation', 'phone', 'is_deleted', 'created_at']) &&
+        data.keys().hasOnly(['id', 'branch_id', 'user_id', 'name_bn', 'name_en', 'relation', 'phone', 'email', 'address_bn', 'is_deleted', 'deleted_at', 'created_at']) &&
+        isValidId(data.id) &&
+        isValidId(data.branch_id) &&
+        isOptStr(data, 'user_id', 128) &&
+        data.name_bn is string && data.name_bn.size() <= 160 &&
+        data.name_en is string && data.name_en.size() <= 160 &&
+        data.relation is string && data.relation.size() <= 64 &&
+        data.phone is string && data.phone.size() <= 32 &&
+        isOptStr(data, 'email', 200) &&
+        isOptStr(data, 'address_bn', 300) &&
+        data.is_deleted is bool &&
+        isOptStr(data, 'deleted_at', 40) &&
+        data.created_at is string && data.created_at.size() <= 40;
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'student_code', 'guardian_id', 'department_id', 'class_marhala_id', 'name_bn', 'name_en', 'gender', 'is_boarding', 'is_lillah_scholarship', 'status', 'is_deleted', 'created_at']) &&
+        data.keys().hasOnly(['id', 'branch_id', 'student_code', 'user_id', 'guardian_id', 'guardian_user_id', 'department_id', 'class_marhala_id', 'name_bn', 'name_en', 'gender', 'blood_group', 'is_boarding', 'is_lillah_scholarship', 'status', 'is_deleted', 'deleted_at', 'created_at']) &&
+        isValidId(data.id) &&
+        isValidId(data.branch_id) &&
+        data.student_code is string && data.student_code.size() <= 40 &&
+        isOptStr(data, 'user_id', 128) &&
+        isValidId(data.guardian_id) &&
+        isOptStr(data, 'guardian_user_id', 128) &&
+        isValidId(data.department_id) &&
+        isValidId(data.class_marhala_id) &&
+        data.name_bn is string && data.name_bn.size() <= 160 &&
+        data.name_en is string && data.name_en.size() <= 160 &&
+        data.gender in ['male', 'female'] &&
+        isOptStr(data, 'blood_group', 8) &&
+        data.is_boarding is bool &&
+        data.is_lillah_scholarship is bool &&
+        data.status in ['active', 'inactive', 'graduated', 'transferred'] &&
+        data.is_deleted is bool &&
+        isOptStr(data, 'deleted_at', 40) &&
+        data.created_at is string && data.created_at.size() <= 40;
+    }
+
+    function isValidEnrollment(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'student_id', 'class_marhala_id', 'gregorian_year', 'hijri_year', 'roll_number', 'registration_number', 'status', 'is_deleted', 'created_at']) &&
+        data.keys().hasOnly(['id', 'branch_id', 'student_id', 'guardian_user_id', 'class_marhala_id', 'gregorian_year', 'hijri_year', 'roll_number', 'registration_number', 'status', 'is_deleted', 'deleted_at', 'created_at']) &&
+        isValidId(data.id) &&
+        isValidId(data.branch_id) &&
+        isValidId(data.student_id) &&
+        isOptStr(data, 'guardian_user_id', 128) &&
+        isValidId(data.class_marhala_id) &&
+        data.gregorian_year is string && data.gregorian_year.size() <= 16 &&
+        data.hijri_year is string && data.hijri_year.size() <= 16 &&
+        data.roll_number is string && data.roll_number.size() <= 32 &&
+        data.registration_number is string && data.registration_number.size() <= 64 &&
+        data.status in ['enrolled', 'promoted', 'completed', 'withdrawn'] &&
+        data.is_deleted is bool &&
+        isOptStr(data, 'deleted_at', 40) &&
+        data.created_at is string && data.created_at.size() <= 40;
+    }
+
+    function isValidAttendance(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'student_id', 'class_marhala_id', 'date', 'type', 'status', 'recorded_by', 'is_deleted', 'created_at']) &&
+        data.keys().hasOnly(['id', 'branch_id', 'student_id', 'class_marhala_id', 'date', 'type', 'status', 'recorded_by', 'remarks', 'is_deleted', 'deleted_at', 'created_at']) &&
+        isValidId(data.id) &&
+        isValidId(data.branch_id) &&
+        isValidId(data.student_id) &&
+        isValidId(data.class_marhala_id) &&
+        data.date is string && data.date.size() <= 16 &&
+        data.type in ['class', 'hostel_boarding'] &&
+        data.status in ['present', 'absent', 'late', 'leave'] &&
+        data.recorded_by is string && data.recorded_by.size() <= 128 &&
+        isOptStr(data, 'remarks', 240) &&
+        data.is_deleted is bool &&
+        isOptStr(data, 'deleted_at', 40) &&
+        data.created_at is string && data.created_at.size() <= 40;
+    }
+
+    function isValidHifzLog(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'student_id', 'date', 'para_number', 'page_number', 'sabaq', 'sabaq_para', 'manzil_ampara', 'status', 'ustaz_id', 'is_deleted', 'created_at']) &&
+        data.keys().hasOnly(['id', 'branch_id', 'student_id', 'date', 'para_number', 'page_number', 'sabaq', 'sabaq_para', 'manzil_ampara', 'status', 'ustaz_remarks', 'ustaz_id', 'is_deleted', 'deleted_at', 'created_at']) &&
+        isValidId(data.id) &&
+        isValidId(data.branch_id) &&
+        isValidId(data.student_id) &&
+        data.date is string && data.date.size() <= 16 &&
+        data.para_number is number && data.para_number >= 1 && data.para_number <= 30 &&
+        data.page_number is number && data.page_number >= 1 && data.page_number <= 604 &&
+        data.sabaq is string && data.sabaq.size() <= 200 &&
+        data.sabaq_para is string && data.sabaq_para.size() <= 200 &&
+        data.manzil_ampara is string && data.manzil_ampara.size() <= 200 &&
+        data.status in ['mumtaz', 'jayyid_jiddan', 'jayyid', 'needs_revision'] &&
+        isOptStr(data, 'ustaz_remarks', 400) &&
+        data.ustaz_id is string && data.ustaz_id.size() <= 128 &&
+        data.is_deleted is bool &&
+        isOptStr(data, 'deleted_at', 40) &&
+        data.created_at is string && data.created_at.size() <= 40;
+    }
+
+    function isValidFeeHead(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'fund_account_id', 'code', 'name_bn', 'name_en', 'default_amount_bdt', 'frequency', 'is_deleted', 'created_at']) &&
+        data.keys().hasOnly(['id', 'branch_id', 'fund_account_id', 'code', 'name_bn', 'name_en', 'default_amount_bdt', 'frequency', 'is_deleted', 'deleted_at', 'created_at']) &&
+        isValidId(data.id) &&
+        isValidId(data.branch_id) &&
+        isValidId(data.fund_account_id) &&
+        data.code is string && data.code.size() <= 32 &&
+        data.name_bn is string && data.name_bn.size() <= 160 &&
+        data.name_en is string && data.name_en.size() <= 160 &&
+        data.default_amount_bdt is number && data.default_amount_bdt >= 0 &&
+        data.frequency in ['monthly', 'one_time', 'per_exam', 'annual'] &&
+        data.is_deleted is bool &&
+        isOptStr(data, 'deleted_at', 40) &&
+        data.created_at is string && data.created_at.size() <= 40;
+    }
+
+    function isValidFundAccount(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'type', 'name_bn', 'name_en', 'balance_bdt', 'is_restricted', 'is_deleted', 'created_at']) &&
+        data.keys().hasOnly(['id', 'branch_id', 'type', 'name_bn', 'name_en', 'balance_bdt', 'is_restricted', 'is_deleted', 'deleted_at', 'created_at']) &&
+        isValidId(data.id) &&
+        isValidId(data.branch_id) &&
+        data.type in ['general', 'zakat', 'sadaqah', 'lillah_boarding', 'construction'] &&
+        data.name_bn is string && data.name_bn.size() <= 160 &&
+        data.name_en is string && data.name_en.size() <= 160 &&
+        data.balance_bdt is number &&
+        data.is_restricted is bool &&
+        data.is_deleted is bool &&
+        isOptStr(data, 'deleted_at', 40) &&
+        data.created_at is string && data.created_at.size() <= 40;
+    }
+
+    function isValidInvoice(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'student_id', 'enrollment_id', 'fee_head_id', 'invoice_number', 'billing_month', 'amount_bdt', 'paid_bdt', 'due_bdt', 'status', 'due_date', 'is_deleted', 'created_at']) &&
+        data.keys().hasOnly(['id', 'branch_id', 'student_id', 'enrollment_id', 'fee_head_id', 'invoice_number', 'billing_month', 'hijri_month', 'amount_bdt', 'waiver_bdt', 'fine_bdt', 'adjustment_reason', 'paid_bdt', 'due_bdt', 'status', 'due_date', 'is_deleted', 'deleted_at', 'created_at']) &&
+        isValidId(data.id) &&
+        isValidId(data.branch_id) &&
+        isValidId(data.student_id) &&
+        isValidId(data.enrollment_id) &&
+        isValidId(data.fee_head_id) &&
+        data.invoice_number is string && data.invoice_number.size() <= 64 &&
+        data.billing_month is string && data.billing_month.size() <= 32 &&
+        isOptStr(data, 'hijri_month', 64) &&
+        data.amount_bdt is number && data.amount_bdt >= 0 &&
+        isOptNum(data, 'waiver_bdt') &&
+        isOptNum(data, 'fine_bdt') &&
+        isOptStr(data, 'adjustment_reason', 400) &&
+        data.paid_bdt is number && data.paid_bdt >= 0 &&
+        data.due_bdt is number && data.due_bdt >= 0 &&
+        data.status in ['unpaid', 'partial', 'paid', 'waived'] &&
+        data.due_date is string && data.due_date.size() <= 16 &&
+        data.is_deleted is bool &&
+        isOptStr(data, 'deleted_at', 40) &&
+        data.created_at is string && data.created_at.size() <= 40;
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'invoice_id', 'student_id', 'fund_account_id', 'receipt_number', 'amount_bdt', 'method', 'collected_by', 'paid_at', 'is_deleted', 'created_at']) &&
+        data.keys().hasOnly(['id', 'branch_id', 'invoice_id', 'student_id', 'fund_account_id', 'receipt_number', 'amount_bdt', 'method', 'reference_id', 'collected_by', 'paid_at', 'is_voided', 'void_reason', 'voided_at', 'voided_by', 'edit_reason', 'updated_at', 'is_deleted', 'deleted_at', 'created_at']) &&
+        isValidId(data.id) &&
+        isValidId(data.branch_id) &&
+        isValidId(data.invoice_id) &&
+        isValidId(data.student_id) &&
+        isValidId(data.fund_account_id) &&
+        data.receipt_number is string && data.receipt_number.size() <= 64 &&
+        data.amount_bdt is number && data.amount_bdt > 0 &&
+        data.method in ['cash', 'bkash', 'nagad', 'bank'] &&
+        isOptStr(data, 'reference_id', 80) &&
+        data.collected_by is string && data.collected_by.size() <= 128 &&
+        data.paid_at is string && data.paid_at.size() <= 40 &&
+        (!('is_voided' in data) || data.is_voided is bool) &&
+        isOptStr(data, 'void_reason', 400) &&
+        isOptStr(data, 'voided_at', 40) &&
+        isOptStr(data, 'voided_by', 128) &&
+        isOptStr(data, 'edit_reason', 400) &&
+        isOptStr(data, 'updated_at', 40) &&
+        data.is_deleted is bool &&
+        isOptStr(data, 'deleted_at', 40) &&
+        data.created_at is string && data.created_at.size() <= 40;
+    }
+
+    function isValidDonor(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'name_bn', 'name_en', 'donor_type', 'total_donated_bdt', 'is_deleted', 'created_at']) &&
+        data.keys().hasOnly(['id', 'branch_id', 'name_bn', 'name_en', 'phone', 'email', 'donor_type', 'total_donated_bdt', 'is_deleted', 'deleted_at', 'created_at']) &&
+        isValidId(data.id) &&
+        isValidId(data.branch_id) &&
+        data.name_bn is string && data.name_bn.size() <= 160 &&
+        data.name_en is string && data.name_en.size() <= 160 &&
+        isOptStr(data, 'phone', 32) &&
+        isOptStr(data, 'email', 200) &&
+        data.donor_type in ['individual', 'institution', 'monthly_patron'] &&
+        data.total_donated_bdt is number && data.total_donated_bdt >= 0 &&
+        data.is_deleted is bool &&
+        isOptStr(data, 'deleted_at', 40) &&
+        data.created_at is string && data.created_at.size() <= 40;
+    }
+
+    function isValidDonation(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'donor_id', 'fund_account_id', 'receipt_number', 'amount_bdt', 'method', 'is_anonymous', 'recorded_by', 'donated_at', 'is_deleted', 'created_at']) &&
+        data.keys().hasOnly(['id', 'branch_id', 'donor_id', 'fund_account_id', 'receipt_number', 'amount_bdt', 'method', 'reference_id', 'purpose_bn', 'purpose_en', 'is_anonymous', 'recorded_by', 'donated_at', 'is_deleted', 'deleted_at', 'created_at']) &&
+        isValidId(data.id) &&
+        isValidId(data.branch_id) &&
+        isValidId(data.donor_id) &&
+        isValidId(data.fund_account_id) &&
+        data.receipt_number is string && data.receipt_number.size() <= 64 &&
+        data.amount_bdt is number && data.amount_bdt > 0 &&
+        data.method in ['cash', 'bkash', 'nagad', 'bank'] &&
+        isOptStr(data, 'reference_id', 80) &&
+        isOptStr(data, 'purpose_bn', 240) &&
+        isOptStr(data, 'purpose_en', 240) &&
+        data.is_anonymous is bool &&
+        data.recorded_by is string && data.recorded_by.size() <= 128 &&
+        data.donated_at is string && data.donated_at.size() <= 40 &&
+        data.is_deleted is bool &&
+        isOptStr(data, 'deleted_at', 40) &&
+        data.created_at is string && data.created_at.size() <= 40;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'user_id', 'action', 'table_name', 'record_id', 'created_at']) &&
+        data.keys().hasOnly(['id', 'branch_id', 'user_id', 'user_email', 'action', 'table_name', 'record_id', 'old_value', 'new_value', 'created_at']) &&
+        isValidId(data.id) &&
+        isValidId(data.branch_id) &&
+        data.user_id is string && data.user_id.size() <= 128 &&
+        isOptStr(data, 'user_email', 200) &&
+        data.action in ['CREATE', 'UPDATE', 'SOFT_DELETE', 'VOID', 'SEED', 'LOGIN', 'APPROVE'] &&
+        data.table_name is string && data.table_name.size() <= 80 &&
+        data.record_id is string && data.record_id.size() <= 128 &&
+        isOptStr(data, 'old_value', 2000) &&
+        isOptStr(data, 'new_value', 2000) &&
+        data.created_at is string && data.created_at.size() <= 40;
+    }
+
+    function isValidExam(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'name_bn', 'name_en', 'system_type', 'gregorian_year', 'hijri_year', 'status', 'is_deleted', 'created_at']) &&
+        data.keys().hasOnly(['id', 'branch_id', 'name_bn', 'name_en', 'system_type', 'gregorian_year', 'hijri_year', 'start_date', 'end_date', 'status', 'is_deleted', 'deleted_at', 'created_at']) &&
+        isValidId(data.id) &&
+        isValidId(data.branch_id) &&
+        data.name_bn is string && data.name_bn.size() <= 160 &&
+        data.name_en is string && data.name_en.size() <= 160 &&
+        data.system_type in ['alia_gpa', 'qawmi_division'] &&
+        data.gregorian_year is string && data.gregorian_year.size() <= 16 &&
+        data.hijri_year is string && data.hijri_year.size() <= 16 &&
+        isOptStr(data, 'start_date', 16) &&
+        isOptStr(data, 'end_date', 16) &&
+        data.status in ['scheduled', 'ongoing', 'published'] &&
+        data.is_deleted is bool &&
+        isOptStr(data, 'deleted_at', 40) &&
+        data.created_at is string && data.created_at.size() <= 40;
+    }
+
+    function isValidExamSubject(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'exam_id', 'class_marhala_id', 'code', 'name_bn', 'name_en', 'full_marks', 'pass_marks', 'is_deleted', 'created_at']) &&
+        data.keys().hasOnly(['id', 'branch_id', 'exam_id', 'class_marhala_id', 'code', 'name_bn', 'name_en', 'full_marks', 'pass_marks', 'is_deleted', 'deleted_at', 'created_at']) &&
+        isValidId(data.id) &&
+        isValidId(data.branch_id) &&
+        isValidId(data.exam_id) &&
+        isValidId(data.class_marhala_id) &&
+        data.code is string && data.code.size() <= 32 &&
+        data.name_bn is string && data.name_bn.size() <= 160 &&
+        data.name_en is string && data.name_en.size() <= 160 &&
+        data.full_marks is number && data.full_marks > 0 &&
+        data.pass_marks is number && data.pass_marks >= 0 &&
+        data.is_deleted is bool &&
+        isOptStr(data, 'deleted_at', 40) &&
+        data.created_at is string && data.created_at.size() <= 40;
+    }
+
+    function isValidExamMark(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'exam_id', 'exam_subject_id', 'student_id', 'marks_obtained', 'system_type', 'is_deleted', 'created_at']) &&
+        data.keys().hasOnly(['id', 'branch_id', 'exam_id', 'exam_subject_id', 'student_id', 'marks_obtained', 'system_type', 'letter_grade', 'gpa_point', 'qawmi_division', 'merit_position', 'is_deleted', 'deleted_at', 'created_at']) &&
+        isValidId(data.id) &&
+        isValidId(data.branch_id) &&
+        isValidId(data.exam_id) &&
+        isValidId(data.exam_subject_id) &&
+        isValidId(data.student_id) &&
+        data.marks_obtained is number && data.marks_obtained >= 0 &&
+        data.system_type in ['alia_gpa', 'qawmi_division'] &&
+        isOptStr(data, 'letter_grade', 8) &&
+        isOptNum(data, 'gpa_point') &&
+        isOptStr(data, 'qawmi_division', 64) &&
+        isOptNum(data, 'merit_position') &&
+        data.is_deleted is bool &&
+        isOptStr(data, 'deleted_at', 40) &&
+        data.created_at is string && data.created_at.size() <= 40;
+    }
+
+    function isValidNotice(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'title_bn', 'title_en', 'body_bn', 'body_en', 'category', 'is_public', 'published_at', 'author_id', 'is_deleted', 'created_at']) &&
+        data.keys().hasOnly(['id', 'branch_id', 'title_bn', 'title_en', 'body_bn', 'body_en', 'category', 'is_public', 'published_at', 'author_id', 'attachment_label', 'attachment_url', 'is_deleted', 'deleted_at', 'created_at']) &&
+        isValidId(data.id) &&
+        isValidId(data.branch_id) &&
+        data.title_bn is string && data.title_bn.size() <= 240 &&
+        data.title_en is string && data.title_en.size() <= 240 &&
+        data.body_bn is string && data.body_bn.size() <= 2000 &&
+        data.body_en is string && data.body_en.size() <= 2000 &&
+        data.category in ['admission', 'exam', 'holiday', 'finance', 'general'] &&
+        data.is_public is bool &&
+        data.published_at is string && data.published_at.size() <= 40 &&
+        data.author_id is string && data.author_id.size() <= 128 &&
+        isOptStr(data, 'attachment_label', 120) &&
+        (!('attachment_url' in data) || data.attachment_url == null || data.attachment_url == '' || (data.attachment_url is string && data.attachment_url.size() <= 400 && data.attachment_url.matches('^https://.*'))) &&
+        data.is_deleted is bool &&
+        isOptStr(data, 'deleted_at', 40) &&
+        data.created_at is string && data.created_at.size() <= 40;
+    }
+
+    function isValidFatwa(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'fatwa_number', 'category', 'question_bn', 'answer_bn', 'status', 'is_public', 'is_deleted', 'created_at']) &&
+        data.keys().hasOnly(['id', 'branch_id', 'fatwa_number', 'category', 'question_bn', 'question_en', 'answer_bn', 'answer_en', 'asker_name', 'mufti_id', 'status', 'is_public', 'published_at', 'is_deleted', 'deleted_at', 'created_at']) &&
+        isValidId(data.id) &&
+        isValidId(data.branch_id) &&
+        data.fatwa_number is string && data.fatwa_number.size() <= 64 &&
+        data.category is string && data.category.size() <= 80 &&
+        data.question_bn is string && data.question_bn.size() <= 1500 &&
+        isOptStr(data, 'question_en', 1500) &&
+        data.answer_bn is string && data.answer_bn.size() <= 2500 &&
+        isOptStr(data, 'answer_en', 2500) &&
+        isOptStr(data, 'asker_name', 120) &&
+        isOptStr(data, 'mufti_id', 128) &&
+        data.status in ['pending', 'answered', 'published'] &&
+        data.is_public is bool &&
+        isOptStr(data, 'published_at', 40) &&
+        data.is_deleted is bool &&
+        isOptStr(data, 'deleted_at', 40) &&
+        data.created_at is string && data.created_at.size() <= 40;
+    }
+
+    function isValidSetting(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'institution_name_bn', 'institution_name_en', 'hijri_day_offset', 'current_gregorian_year', 'current_hijri_year', 'currency', 'transparency_policy_year', 'updated_at']) &&
+        data.keys().hasOnly(['id', 'branch_id', 'institution_name_bn', 'institution_name_en', 'eiin_or_befaq_code', 'address_bn', 'address_en', 'phone', 'email', 'logo_url', 'affiliation_type', 'hijri_day_offset', 'current_gregorian_year', 'current_hijri_year', 'currency', 'transparency_policy_year', 'updated_at']) &&
+        isValidId(data.id) &&
+        isValidId(data.branch_id) &&
+        data.institution_name_bn is string && data.institution_name_bn.size() <= 200 &&
+        data.institution_name_en is string && data.institution_name_en.size() <= 200 &&
+        isOptStr(data, 'eiin_or_befaq_code', 64) &&
+        isOptStr(data, 'address_bn', 300) &&
+        isOptStr(data, 'address_en', 300) &&
+        isOptStr(data, 'phone', 32) &&
+        isOptStr(data, 'email', 200) &&
+        (!('logo_url' in data) || data.logo_url == null || data.logo_url == '' || (data.logo_url is string && data.logo_url.size() <= 400 && data.logo_url.matches('^https://.*'))) &&
+        (!('affiliation_type' in data) || data.affiliation_type == null || data.affiliation_type in ['alia', 'qawmi', 'both']) &&
+        data.hijri_day_offset in [-1, 0, 1] &&
+        data.current_gregorian_year is string && data.current_gregorian_year.size() <= 16 &&
+        data.current_hijri_year is string && data.current_hijri_year.size() <= 16 &&
+        data.currency is string && data.currency.size() <= 8 &&
+        data.transparency_policy_year is number &&
+        data.updated_at is string && data.updated_at.size() <= 40;
+    }
+
+    function isValidSmsQueue(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'student_id', 'guardian_id', 'guardian_phone', 'date', 'attendance_type', 'message_bn', 'status', 'created_by', 'is_deleted', 'created_at']) &&
+        data.keys().hasOnly(['id', 'branch_id', 'student_id', 'guardian_id', 'guardian_phone', 'date', 'attendance_type', 'message_bn', 'status', 'created_by', 'is_deleted', 'deleted_at', 'created_at']) &&
+        isValidId(data.id) &&
+        isValidId(data.branch_id) &&
+        isValidId(data.student_id) &&
+        isValidId(data.guardian_id) &&
+        data.guardian_phone is string && data.guardian_phone.size() >= 6 && data.guardian_phone.size() <= 32 &&
+        data.date is string && data.date.size() <= 16 &&
+        data.attendance_type in ['class', 'hostel_boarding'] &&
+        data.message_bn is string && data.message_bn.size() >= 1 && data.message_bn.size() <= 480 &&
+        data.status in ['queued', 'sent', 'failed'] &&
+        data.created_by is string && data.created_by.size() <= 128 &&
+        data.is_deleted is bool &&
+        isOptStr(data, 'deleted_at', 40) &&
+        data.created_at is string && data.created_at.size() <= 40;
+    }
+
+    function isValidExpenseVoucher(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'fund_account_id', 'voucher_number', 'category', 'payee_name', 'description_bn', 'amount_bdt', 'method', 'status', 'recorded_by', 'vouchered_at', 'is_deleted', 'created_at']) &&
+        data.keys().hasOnly(['id', 'branch_id', 'fund_account_id', 'voucher_number', 'category', 'payee_name', 'description_bn', 'description_en', 'amount_bdt', 'method', 'reference_id', 'status', 'void_reason', 'recorded_by', 'vouchered_at', 'is_deleted', 'deleted_at', 'created_at']) &&
+        isValidId(data.id) &&
+        isValidId(data.branch_id) &&
+        isValidId(data.fund_account_id) &&
+        data.voucher_number is string && data.voucher_number.size() <= 64 &&
+        data.category in ['salary', 'food_boarding', 'utilities', 'construction', 'zakat_stipend', 'maintenance', 'other'] &&
+        data.payee_name is string && data.payee_name.size() >= 1 && data.payee_name.size() <= 160 &&
+        data.description_bn is string && data.description_bn.size() >= 1 && data.description_bn.size() <= 400 &&
+        isOptStr(data, 'description_en', 400) &&
+        data.amount_bdt is number && data.amount_bdt > 0 &&
+        data.method in ['cash', 'bkash', 'nagad', 'bank'] &&
+        isOptStr(data, 'reference_id', 80) &&
+        data.status in ['approved', 'pending', 'voided'] &&
+        isOptStr(data, 'void_reason', 400) &&
+        data.recorded_by is string && data.recorded_by.size() <= 128 &&
+        data.vouchered_at is string && data.vouchered_at.size() <= 40 &&
+        data.is_deleted is bool &&
+        isOptStr(data, 'deleted_at', 40) &&
+        data.created_at is string && data.created_at.size() <= 40;
+    }
+
+    function isValidAdmissionApplication(data) {
+      return data.keys().hasAll(['id', 'tracking_id', 'branch_id', 'department_id', 'class_marhala_id', 'student_name_bn', 'student_name_en', 'date_of_birth', 'gender', 'is_boarding', 'guardian_name_bn', 'guardian_relation', 'guardian_phone', 'guardian_address_bn', 'payment_method', 'transaction_id', 'fee_amount_bdt', 'status', 'gregorian_year', 'is_deleted', 'created_at']) &&
+        data.keys().hasOnly(['id', 'tracking_id', 'branch_id', 'department_id', 'class_marhala_id', 'student_name_bn', 'student_name_en', 'date_of_birth', 'gender', 'previous_institution', 'is_boarding', 'guardian_name_bn', 'guardian_relation', 'guardian_phone', 'guardian_address_bn', 'photo_filename', 'payment_method', 'transaction_id', 'fee_amount_bdt', 'status', 'reviewer_note', 'hijri_date_label', 'gregorian_year', 'is_deleted', 'deleted_at', 'created_at', 'updated_at']) &&
+        isValidId(data.id) &&
+        data.tracking_id is string && data.tracking_id.size() >= 6 && data.tracking_id.size() <= 40 &&
+        isValidId(data.branch_id) &&
+        isValidId(data.department_id) &&
+        isValidId(data.class_marhala_id) &&
+        data.student_name_bn is string && data.student_name_bn.size() >= 2 && data.student_name_bn.size() <= 160 &&
+        data.student_name_en is string && data.student_name_en.size() >= 2 && data.student_name_en.size() <= 160 &&
+        data.date_of_birth is string && data.date_of_birth.size() <= 16 &&
+        data.gender in ['male', 'female'] &&
+        isOptStr(data, 'previous_institution', 200) &&
+        data.is_boarding is bool &&
+        data.guardian_name_bn is string && data.guardian_name_bn.size() >= 2 && data.guardian_name_bn.size() <= 160 &&
+        data.guardian_relation is string && data.guardian_relation.size() <= 64 &&
+        data.guardian_phone is string && data.guardian_phone.size() >= 6 && data.guardian_phone.size() <= 32 &&
+        data.guardian_address_bn is string && data.guardian_address_bn.size() >= 3 && data.guardian_address_bn.size() <= 300 &&
+        isOptStr(data, 'photo_filename', 160) &&
+        data.payment_method in ['bkash', 'nagad', 'bank', 'cash'] &&
+        data.transaction_id is string && data.transaction_id.size() >= 4 && data.transaction_id.size() <= 80 &&
+        data.fee_amount_bdt is number && data.fee_amount_bdt >= 0 && data.fee_amount_bdt <= 100000 &&
+        data.status in ['pending', 'under_review', 'approved', 'rejected'] &&
+        isOptStr(data, 'reviewer_note', 400) &&
+        isOptStr(data, 'hijri_date_label', 80) &&
+        data.gregorian_year is string && data.gregorian_year.size() <= 16 &&
+        data.is_deleted is bool &&
+        isOptStr(data, 'deleted_at', 40) &&
+        data.created_at is string && data.created_at.size() <= 40 &&
+        isOptStr(data, 'updated_at', 40);
+    }
+
+    function isValidDonationPledge(data) {
+      return data.keys().hasAll(['id', 'receipt_number', 'branch_id', 'fund_type', 'donor_name', 'is_anonymous', 'amount_bdt', 'method', 'reference_id', 'status', 'is_deleted', 'created_at']) &&
+        data.keys().hasOnly(['id', 'receipt_number', 'branch_id', 'fund_type', 'donor_name', 'donor_phone', 'is_anonymous', 'amount_bdt', 'method', 'reference_id', 'purpose_note', 'status', 'verified_by', 'is_deleted', 'deleted_at', 'created_at', 'updated_at']) &&
+        isValidId(data.id) &&
+        data.receipt_number is string && data.receipt_number.size() >= 6 && data.receipt_number.size() <= 64 &&
+        isValidId(data.branch_id) &&
+        data.fund_type in ['general', 'zakat', 'sadaqah', 'lillah_boarding', 'construction'] &&
+        data.donor_name is string && data.donor_name.size() >= 1 && data.donor_name.size() <= 160 &&
+        isOptStr(data, 'donor_phone', 32) &&
+        data.is_anonymous is bool &&
+        data.amount_bdt is number && data.amount_bdt > 0 && data.amount_bdt <= 100000000 &&
+        data.method in ['bkash', 'nagad', 'bank'] &&
+        data.reference_id is string && data.reference_id.size() >= 4 && data.reference_id.size() <= 80 &&
+        isOptStr(data, 'purpose_note', 300) &&
+        data.status in ['pending_verification', 'verified', 'rejected'] &&
+        isOptStr(data, 'verified_by', 128) &&
+        data.is_deleted is bool &&
+        isOptStr(data, 'deleted_at', 40) &&
+        data.created_at is string && data.created_at.size() <= 40 &&
+        isOptStr(data, 'updated_at', 40);
+    }
+
+    function isValidPublicResult(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'student_name_bn', 'student_name_en', 'class_marhala_id', 'exam_name_bn', 'exam_name_en', 'gregorian_year', 'hijri_year', 'roll_number', 'registration_number', 'system_type', 'overall_result_bn', 'overall_result_en', 'gpa_or_division', 'total_marks', 'total_full_marks', 'subjects_summary', 'is_published', 'is_deleted', 'created_at']) &&
+        data.keys().hasOnly(['id', 'branch_id', 'student_name_bn', 'student_name_en', 'father_name_bn', 'class_marhala_id', 'exam_name_bn', 'exam_name_en', 'gregorian_year', 'hijri_year', 'roll_number', 'registration_number', 'system_type', 'overall_result_bn', 'overall_result_en', 'gpa_or_division', 'total_marks', 'total_full_marks', 'merit_position', 'subjects_summary', 'tc_number', 'tc_status', 'tc_issue_date', 'tc_remarks_bn', 'is_published', 'is_deleted', 'created_at']) &&
+        isValidId(data.id) &&
+        isValidId(data.branch_id) &&
+        data.student_name_bn is string && data.student_name_bn.size() <= 160 &&
+        data.student_name_en is string && data.student_name_en.size() <= 160 &&
+        isOptStr(data, 'father_name_bn', 160) &&
+        isValidId(data.class_marhala_id) &&
+        data.exam_name_bn is string && data.exam_name_bn.size() <= 160 &&
+        data.exam_name_en is string && data.exam_name_en.size() <= 160 &&
+        data.gregorian_year is string && data.gregorian_year.size() <= 16 &&
+        data.hijri_year is string && data.hijri_year.size() <= 16 &&
+        data.roll_number is string && data.roll_number.size() <= 32 &&
+        data.registration_number is string && data.registration_number.size() <= 64 &&
+        data.system_type in ['alia_gpa', 'qawmi_division'] &&
+        data.overall_result_bn is string && data.overall_result_bn.size() <= 120 &&
+        data.overall_result_en is string && data.overall_result_en.size() <= 120 &&
+        data.gpa_or_division is string && data.gpa_or_division.size() <= 80 &&
+        data.total_marks is number && data.total_marks >= 0 &&
+        data.total_full_marks is number && data.total_full_marks > 0 &&
+        isOptNum(data, 'merit_position') &&
+        data.subjects_summary is string && data.subjects_summary.size() <= 1800 &&
+        isOptStr(data, 'tc_number', 64) &&
+        (!('tc_status' in data) || data.tc_status == null || data.tc_status in ['not_issued', 'verified_issued', 'revoked']) &&
+        isOptStr(data, 'tc_issue_date', 16) &&
+        isOptStr(data, 'tc_remarks_bn', 300) &&
+        data.is_published is bool &&
+        data.is_deleted is bool &&
+        data.created_at is string && data.created_at.size() <= 40;
+    }
+
+    function isValidPublicTransparencySummary(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'fiscal_year', 'fund_type', 'fund_name_bn', 'fund_name_en', 'total_income_bdt', 'total_expense_bdt', 'closing_balance_bdt', 'is_public', 'updated_at']) &&
+        data.keys().hasOnly(['id', 'branch_id', 'fiscal_year', 'fund_type', 'fund_name_bn', 'fund_name_en', 'total_income_bdt', 'total_expense_bdt', 'closing_balance_bdt', 'beneficiary_count', 'audit_note_bn', 'audit_note_en', 'is_public', 'updated_at']) &&
+        isValidId(data.id) &&
+        isValidId(data.branch_id) &&
+        data.fiscal_year is string && data.fiscal_year.size() <= 16 &&
+        data.fund_type in ['general', 'zakat', 'sadaqah', 'lillah_boarding', 'construction'] &&
+        data.fund_name_bn is string && data.fund_name_bn.size() <= 160 &&
+        data.fund_name_en is string && data.fund_name_en.size() <= 160 &&
+        data.total_income_bdt is number && data.total_income_bdt >= 0 &&
+        data.total_expense_bdt is number && data.total_expense_bdt >= 0 &&
+        data.closing_balance_bdt is number &&
+        isOptNum(data, 'beneficiary_count') &&
+        isOptStr(data, 'audit_note_bn', 300) &&
+        isOptStr(data, 'audit_note_en', 300) &&
+        data.is_public is bool &&
+        data.updated_at is string && data.updated_at.size() <= 40;
+    }
+
+    // Read-only connection health test document
+    match /test/connection {
+      allow get: if true;
+      allow list, create, update, delete: if false;
+    }
+
+    // 1. Branches (Public campus directory — no personal PII)
+    match /branches/{branchId} {
+      allow get: if isValidId(branchId) && (existing().is_deleted == false || isSuperAdmin() || hasBranchAccess(branchId));
+      allow list: if resource.data.is_deleted == false || isSuperAdmin() || (isVerified() && resource.data.id == userBranch());
+      allow create: if isSuperAdmin() && isValidId(branchId) && isValidBranch(incoming());
+      allow update: if isSuperAdmin() && isValidId(branchId) && isValidBranch(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name_bn', 'name_en', 'city', 'address_bn', 'address_en', 'phone', 'is_main', 'is_deleted', 'deleted_at', 'updated_at']);
+      allow delete: if false;
+    }
+
+    // 2. Roles
+    match /roles/{roleId} {
+      allow get: if isValidId(roleId) && isVerified();
+      allow list: if isVerified() && resource.data.is_deleted == false;
+      allow create: if isSuperAdmin() && isValidId(roleId) && isValidRole(incoming());
+      allow update: if isSuperAdmin() && isValidId(roleId) && isValidRole(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name_bn', 'name_en', 'description_bn', 'description_en', 'permissions_summary', 'is_deleted']);
+      allow delete: if false;
+    }
+
+    // 3. Users (PII-isolated)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isVerified() && (request.auth.uid == userId || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if isVerified() && isValidId(userId) && isValidUser(incoming()) && (
+        isSuperAdmin() ||
+        (request.auth.uid == userId && incoming().email == request.auth.token.email && incoming().role_id in ['student', 'guardian'] && incoming().is_demo_account == false)
+      );
+      allow update: if isVerified() && isValidId(userId) && isValidUser(incoming()) && (
+        (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['branch_id', 'role_id', 'name_bn', 'name_en', 'phone', 'is_active', 'is_deleted', 'deleted_at', 'updated_at'])) ||
+        (request.auth.uid == userId && incoming().role_id == existing().role_id && incoming().branch_id == existing().branch_id && incoming().diff(existing()).affectedKeys().hasOnly(['name_bn', 'name_en', 'phone', 'updated_at']))
+      );
+      allow delete: if false;
+    }
+
+    // 4. Departments (Public catalog)
+    match /departments/{departmentId} {
+      allow get: if isValidId(departmentId) && (existing().is_deleted == false || hasBranchAccess(existing().branch_id));
+      allow list: if resource.data.is_deleted == false || isSuperAdmin() || (isVerified() && resource.data.branch_id == userBranch());
+      allow create: if isSuperAdmin() && isValidId(departmentId) && isValidDepartment(incoming());
+      allow update: if isSuperAdmin() && isValidId(departmentId) && isValidDepartment(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name_bn', 'name_en', 'curriculum', 'head_name_bn', 'is_deleted', 'deleted_at']);
+      allow delete: if false;
+    }
+
+    // 5. Classes & Marhalas (Public catalog)
+    match /classes_marhalas/{classId} {
+      allow get: if isValidId(classId) && (existing().is_deleted == false || hasBranchAccess(existing().branch_id));
+      allow list: if resource.data.is_deleted == false || isSuperAdmin() || (isVerified() && resource.data.branch_id == userBranch());
+      allow create: if isSuperAdmin() && isValidId(classId) && isValidClassMarhala(incoming());
+      allow update: if isSuperAdmin() && isValidId(classId) && isValidClassMarhala(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name_bn', 'name_en', 'level_order', 'grading_scheme', 'is_deleted', 'deleted_at']);
+      allow delete: if false;
+    }
+
+    // 6. Guardians (PII-isolated)
+    match /guardians/{guardianId} {
+      allow get: if isValidId(guardianId) && (isSuperAdmin() || (isStaff() && hasBranchAccess(existing().branch_id)) || (isVerified() && existing().user_id == request.auth.uid));
+      allow list: if isSuperAdmin() || (isStaff() && resource.data.branch_id == userBranch()) || (isVerified() && resource.data.user_id == request.auth.uid);
+      allow create: if isFinanceStaff() && isValidId(guardianId) && isValidGuardian(incoming()) && hasBranchAccess(incoming().branch_id);
+      allow update: if isSuperAdmin() && isValidId(guardianId) && isValidGuardian(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name_bn', 'name_en', 'relation', 'phone', 'email', 'address_bn', 'is_deleted', 'deleted_at']);
+      allow delete: if false;
+    }
+
+    // 7. Students
+    match /students/{studentId} {
+      allow get: if isValidId(studentId) && (
+        isSuperAdmin() ||
+        (isStaff() && hasBranchAccess(existing().branch_id)) ||
+        (isVerified() && (existing().user_id == request.auth.uid || existing().guardian_user_id == request.auth.uid))
+      );
+      allow list: if isSuperAdmin() || (isStaff() && resource.data.branch_id == userBranch()) || (isVerified() && resource.data.guardian_user_id == request.auth.uid);
+      allow create: if isFinanceStaff() && isValidId(studentId) && isValidStudent(incoming()) && hasBranchAccess(incoming().branch_id);
+      allow update: if isSuperAdmin() && isValidId(studentId) && isValidStudent(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['department_id', 'class_marhala_id', 'name_bn', 'name_en', 'blood_group', 'is_boarding', 'is_lillah_scholarship', 'status', 'is_deleted', 'deleted_at']);
+      allow delete: if false;
+    }
+
+    // 8. Enrollments
+    match /enrollments/{enrollmentId} {
+      allow get: if isValidId(enrollmentId) && (isSuperAdmin() || (isStaff() && hasBranchAccess(existing().branch_id)) || (isVerified() && existing().guardian_user_id == request.auth.uid));
+      allow list: if isSuperAdmin() || (isStaff() && resource.data.branch_id == userBranch()) || (isVerified() && resource.data.guardian_user_id == request.auth.uid);
+      allow create: if isFinanceStaff() && isValidId(enrollmentId) && isValidEnrollment(incoming()) && hasBranchAccess(incoming().branch_id);
+      allow update: if isSuperAdmin() && isValidId(enrollmentId) && isValidEnrollment(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['class_marhala_id', 'roll_number', 'status', 'is_deleted', 'deleted_at']);
+      allow delete: if false;
+    }
+
+    // 9. Attendance
+    match /attendance/{attendanceId} {
+      allow get: if isValidId(attendanceId) && isStaff() && hasBranchAccess(existing().branch_id);
+      allow list: if isSuperAdmin() || (isStaff() && resource.data.branch_id == userBranch());
+      allow create: if isStaff() && isValidId(attendanceId) && isValidAttendance(incoming()) && hasBranchAccess(incoming().branch_id);
+      allow update: if isStaff() && isValidId(attendanceId) && isValidAttendance(incoming()) && hasBranchAccess(existing().branch_id) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'remarks', 'is_deleted', 'deleted_at']);
+      allow delete: if false;
+    }
+
+    // 10. Hifz Logs
+    match /hifz_logs/{logId} {
+      allow get: if isValidId(logId) && isStaff() && hasBranchAccess(existing().branch_id);
+      allow list: if isSuperAdmin() || (isStaff() && resource.data.branch_id == userBranch());
+      allow create: if isStaff() && isValidId(logId) && isValidHifzLog(incoming()) && hasBranchAccess(incoming().branch_id);
+      allow update: if isStaff() && isValidId(logId) && isValidHifzLog(incoming()) && hasBranchAccess(existing().branch_id) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['para_number', 'page_number', 'sabaq', 'sabaq_para', 'manzil_ampara', 'status', 'ustaz_remarks', 'is_deleted', 'deleted_at']);
+      allow delete: if false;
+    }
+
+    // 11. Fee Heads (Public fee summary catalog)
+    match /fee_heads/{feeHeadId} {
+      allow get: if isValidId(feeHeadId) && (existing().is_deleted == false || hasBranchAccess(existing().branch_id));
+      allow list: if resource.data.is_deleted == false || isSuperAdmin() || (isVerified() && resource.data.branch_id == userBranch());
+      allow create: if isFinanceStaff() && isValidId(feeHeadId) && isValidFeeHead(incoming()) && hasBranchAccess(incoming().branch_id);
+      allow update: if isFinanceStaff() && isValidId(feeHeadId) && isValidFeeHead(incoming()) && hasBranchAccess(existing().branch_id) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name_bn', 'name_en', 'default_amount_bdt', 'frequency', 'is_deleted', 'deleted_at']);
+      allow delete: if false;
+    }
+
+    // 12. Fund Accounts
+    match /fund_accounts/{accountId} {
+      allow get: if isValidId(accountId) && isFinanceStaff() && hasBranchAccess(existing().branch_id);
+      allow list: if isSuperAdmin() || (isFinanceStaff() && resource.data.branch_id == userBranch());
+      allow create: if isSuperAdmin() && isValidId(accountId) && isValidFundAccount(incoming());
+      allow update: if isFinanceStaff() && isValidId(accountId) && isValidFundAccount(incoming()) && hasBranchAccess(existing().branch_id) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name_bn', 'name_en', 'balance_bdt', 'is_deleted', 'deleted_at']);
+      allow delete: if false;
+    }
+
+    // 13. Student Invoices
+    match /student_invoices/{invoiceId} {
+      allow get: if isValidId(invoiceId) && isFinanceStaff() && hasBranchAccess(existing().branch_id);
+      allow list: if isSuperAdmin() || (isFinanceStaff() && resource.data.branch_id == userBranch());
+      allow create: if isFinanceStaff() && isValidId(invoiceId) && isValidInvoice(incoming()) && hasBranchAccess(incoming().branch_id);
+      allow update: if isFinanceStaff() && isValidId(invoiceId) && isValidInvoice(incoming()) && hasBranchAccess(existing().branch_id) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['waiver_bdt', 'fine_bdt', 'adjustment_reason', 'paid_bdt', 'due_bdt', 'status', 'is_deleted', 'deleted_at']);
+      allow delete: if false;
+    }
+
+    // 14. Payments (Mandatory non-empty reason required on any void or edit)
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && isFinanceStaff() && hasBranchAccess(existing().branch_id);
+      allow list: if isSuperAdmin() || (isFinanceStaff() && resource.data.branch_id == userBranch());
+      allow create: if isFinanceStaff() && isValidId(paymentId) && isValidPayment(incoming()) && hasBranchAccess(incoming().branch_id);
+      allow update: if isFinanceStaff() && isValidId(paymentId) && isValidPayment(incoming()) && hasBranchAccess(existing().branch_id) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['amount_bdt', 'method', 'reference_id', 'is_voided', 'void_reason', 'voided_at', 'voided_by', 'edit_reason', 'updated_at', 'is_deleted', 'deleted_at']) &&
+        (
+          (incoming().is_voided == true && 'void_reason' in incoming() && incoming().void_reason is string && incoming().void_reason.size() >= 5) ||
+          ('edit_reason' in incoming() && incoming().edit_reason is string && incoming().edit_reason.size() >= 5)
+        );
+      allow delete: if false;
+    }
+
+    // 15. Donors (PII-isolated)
+    match /donors/{donorId} {
+      allow get: if isValidId(donorId) && isFinanceStaff() && hasBranchAccess(existing().branch_id);
+      allow list: if isSuperAdmin() || (isFinanceStaff() && resource.data.branch_id == userBranch());
+      allow create: if isFinanceStaff() && isValidId(donorId) && isValidDonor(incoming()) && hasBranchAccess(incoming().branch_id);
+      allow update: if isFinanceStaff() && isValidId(donorId) && isValidDonor(incoming()) && hasBranchAccess(existing().branch_id) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name_bn', 'name_en', 'phone', 'email', 'donor_type', 'total_donated_bdt', 'is_deleted', 'deleted_at']);
+      allow delete: if false;
+    }
+
+    // 16. Donations
+    match /donations/{donationId} {
+      allow get: if isValidId(donationId) && isFinanceStaff() && hasBranchAccess(existing().branch_id);
+      allow list: if isSuperAdmin() || (isFinanceStaff() && resource.data.branch_id == userBranch());
+      allow create: if isFinanceStaff() && isValidId(donationId) && isValidDonation(incoming()) && hasBranchAccess(incoming().branch_id);
+      allow update: if isSuperAdmin() && isValidId(donationId) && isValidDonation(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['is_deleted', 'deleted_at']);
+      allow delete: if false;
+    }
+
+    // 17. Audit Logs (STRICTLY IMMUTABLE — Bangladesh 2026 Financial Transparency & Accountability Policy)
+    match /audit_logs/{auditId} {
+      allow get: if isValidId(auditId) && isSuperAdmin();
+      allow list: if isSuperAdmin() || (isFinanceStaff() && resource.data.branch_id == userBranch());
+      allow create: if isVerified() && isValidId(auditId) && isValidAuditLog(incoming()) &&
+        isStaff() && hasBranchAccess(incoming().branch_id) &&
+        incoming().user_id == request.auth.uid;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // 18. Exams
+    match /exams/{examId} {
+      allow get: if isValidId(examId) && hasBranchAccess(existing().branch_id);
+      allow list: if isSuperAdmin() || (isVerified() && resource.data.branch_id == userBranch());
+      allow create: if isSuperAdmin() && isValidId(examId) && isValidExam(incoming());
+      allow update: if isSuperAdmin() && isValidId(examId) && isValidExam(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name_bn', 'name_en', 'start_date', 'end_date', 'status', 'is_deleted', 'deleted_at']);
+      allow delete: if false;
+    }
+
+    // 19. Exam Subjects
+    match /exam_subjects/{subjectId} {
+      allow get: if isValidId(subjectId) && hasBranchAccess(existing().branch_id);
+      allow list: if isSuperAdmin() || (isVerified() && resource.data.branch_id == userBranch());
+      allow create: if isSuperAdmin() && isValidId(subjectId) && isValidExamSubject(incoming());
+      allow update: if isSuperAdmin() && isValidId(subjectId) && isValidExamSubject(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name_bn', 'name_en', 'full_marks', 'pass_marks', 'is_deleted', 'deleted_at']);
+      allow delete: if false;
+    }
+
+    // 20. Exam Marks
+    match /exam_marks/{markId} {
+      allow get: if isValidId(markId) && isStaff() && hasBranchAccess(existing().branch_id);
+      allow list: if isSuperAdmin() || (isStaff() && resource.data.branch_id == userBranch());
+      allow create: if isStaff() && isValidId(markId) && isValidExamMark(incoming()) && hasBranchAccess(incoming().branch_id);
+      allow update: if isStaff() && isValidId(markId) && isValidExamMark(incoming()) && hasBranchAccess(existing().branch_id) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['marks_obtained', 'letter_grade', 'gpa_point', 'qawmi_division', 'merit_position', 'is_deleted', 'deleted_at']);
+      allow delete: if false;
+    }
+
+    // 21. Notices (Public notices readable by anyone; internal notices branch-scoped)
+    match /notices/{noticeId} {
+      allow get: if isValidId(noticeId) && (existing().is_public == true || (isVerified() && hasBranchAccess(existing().branch_id)));
+      allow list: if resource.data.is_public == true || isSuperAdmin() || (isVerified() && resource.data.branch_id == userBranch());
+      allow create: if isStaff() && isValidId(noticeId) && isValidNotice(incoming()) && hasBranchAccess(incoming().branch_id);
+      allow update: if isStaff() && isValidId(noticeId) && isValidNotice(incoming()) && hasBranchAccess(existing().branch_id) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title_bn', 'title_en', 'body_bn', 'body_en', 'category', 'is_public', 'is_deleted', 'deleted_at']);
+      allow delete: if false;
+    }
+
+    // 22. Fatwas (Darul Ifta Q&A — public read for published; public may submit pending questions only)
+    match /fatwas/{fatwaId} {
+      allow get: if isValidId(fatwaId) && (existing().is_public == true || (isStaff() && hasBranchAccess(existing().branch_id)));
+      allow list: if resource.data.is_public == true || isSuperAdmin() || (isStaff() && resource.data.branch_id == userBranch());
+      allow create: if isValidId(fatwaId) && isValidFatwa(incoming()) && (
+        (isStaff() && hasBranchAccess(incoming().branch_id)) ||
+        (incoming().status == 'pending' && incoming().is_public == false && incoming().answer_bn == '' && incoming().is_deleted == false)
+      );
+      allow update: if isStaff() && isValidId(fatwaId) && isValidFatwa(incoming()) && hasBranchAccess(existing().branch_id) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['question_en', 'answer_bn', 'answer_en', 'mufti_id', 'status', 'is_public', 'published_at', 'is_deleted', 'deleted_at']);
+      allow delete: if false;
+    }
+
+    // 23. Settings (Public institution info & hijri_day_offset: -1, 0, or +1)
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && (existing().branch_id is string || hasBranchAccess(existing().branch_id));
+      allow list: if resource.data.branch_id is string || isSuperAdmin() || (isVerified() && resource.data.branch_id == userBranch());
+      allow create: if isSuperAdmin() && isValidId(settingId) && isValidSetting(incoming());
+      allow update: if isSuperAdmin() && isValidId(settingId) && isValidSetting(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['institution_name_bn', 'institution_name_en', 'eiin_or_befaq_code', 'address_bn', 'address_en', 'phone', 'email', 'logo_url', 'affiliation_type', 'hijri_day_offset', 'current_gregorian_year', 'current_hijri_year', 'transparency_policy_year', 'updated_at']);
+      allow delete: if false;
+    }
+
+    // 24. SMS Queue (Absentee notifications for guardians — PII-protected)
+    match /sms_queue/{smsId} {
+      allow get: if isValidId(smsId) && isStaff() && hasBranchAccess(existing().branch_id);
+      allow list: if isSuperAdmin() || (isStaff() && resource.data.branch_id == userBranch());
+      allow create: if isStaff() && isValidId(smsId) && isValidSmsQueue(incoming()) && hasBranchAccess(incoming().branch_id);
+      allow update: if isStaff() && isValidId(smsId) && isValidSmsQueue(incoming()) && hasBranchAccess(existing().branch_id) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'is_deleted', 'deleted_at']);
+      allow delete: if false;
+    }
+
+    // 25. Expense Vouchers (Segregated fund disbursements)
+    match /expense_vouchers/{voucherId} {
+      allow get: if isValidId(voucherId) && isFinanceStaff() && hasBranchAccess(existing().branch_id);
+      allow list: if isSuperAdmin() || (isFinanceStaff() && resource.data.branch_id == userBranch());
+      allow create: if isFinanceStaff() && isValidId(voucherId) && isValidExpenseVoucher(incoming()) && hasBranchAccess(incoming().branch_id);
+      allow update: if isFinanceStaff() && isValidId(voucherId) && isValidExpenseVoucher(incoming()) && hasBranchAccess(existing().branch_id) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'void_reason', 'is_deleted', 'deleted_at']);
+      allow delete: if false;
+    }
+
+    // 26. Admission Applications (Public submit as pending; staff-only read/review)
+    match /admission_applications/{appId} {
+      allow get: if isValidId(appId) && isStaff() && hasBranchAccess(existing().branch_id);
+      allow list: if isSuperAdmin() || (isStaff() && resource.data.branch_id == userBranch());
+      allow create: if isValidId(appId) && isValidAdmissionApplication(incoming()) &&
+        incoming().status == 'pending' && incoming().is_deleted == false;
+      allow update: if isStaff() && isValidId(appId) && isValidAdmissionApplication(incoming()) && hasBranchAccess(existing().branch_id) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewer_note', 'updated_at', 'is_deleted', 'deleted_at']);
+      allow delete: if false;
+    }
+
+    // 27. Donation Pledges (Public online pledge submit as pending_verification; finance staff read/verify)
+    match /donation_pledges/{pledgeId} {
+      allow get: if isValidId(pledgeId) && isFinanceStaff() && hasBranchAccess(existing().branch_id);
+      allow list: if isSuperAdmin() || (isFinanceStaff() && resource.data.branch_id == userBranch());
+      allow create: if isValidId(pledgeId) && isValidDonationPledge(incoming()) &&
+        incoming().status == 'pending_verification' && incoming().is_deleted == false;
+      allow update: if isFinanceStaff() && isValidId(pledgeId) && isValidDonationPledge(incoming()) && hasBranchAccess(existing().branch_id) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'verified_by', 'updated_at', 'is_deleted', 'deleted_at']);
+      allow delete: if false;
+    }
+
+    // 28. Public Results & TC Verification (Published non-PII marksheets)
+    match /public_results/{resultId} {
+      allow get: if isValidId(resultId) && (existing().is_published == true || (isStaff() && hasBranchAccess(existing().branch_id)));
+      allow list: if resource.data.is_published == true || isSuperAdmin() || (isStaff() && resource.data.branch_id == userBranch());
+      allow create: if isStaff() && isValidId(resultId) && isValidPublicResult(incoming()) && hasBranchAccess(incoming().branch_id);
+      allow update: if isStaff() && isValidId(resultId) && isValidPublicResult(incoming()) && hasBranchAccess(existing().branch_id) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['overall_result_bn', 'overall_result_en', 'gpa_or_division', 'total_marks', 'merit_position', 'subjects_summary', 'tc_number', 'tc_status', 'tc_issue_date', 'tc_remarks_bn', 'is_published', 'is_deleted']);
+      allow delete: if false;
+    }
+
+    // 29. Public Transparency Summary (Read-only aggregate fund income vs expense)
+    match /public_transparency_summary/{summaryId} {
+      allow get: if isValidId(summaryId) && (existing().is_public == true || (isFinanceStaff() && hasBranchAccess(existing().branch_id)));
+      allow list: if resource.data.is_public == true || isSuperAdmin() || (isFinanceStaff() && resource.data.branch_id == userBranch());
+      allow create: if isFinanceStaff() && isValidId(summaryId) && isValidPublicTransparencySummary(incoming()) && hasBranchAccess(incoming().branch_id);
+      allow update: if isFinanceStaff() && isValidId(summaryId) && isValidPublicTransparencySummary(incoming()) && hasBranchAccess(existing().branch_id) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['total_income_bdt', 'total_expense_bdt', 'closing_balance_bdt', 'beneficiary_count', 'audit_note_bn', 'audit_note_en', 'is_public', 'updated_at']);
+      allow delete: if false;
+    }
+  }
+}
